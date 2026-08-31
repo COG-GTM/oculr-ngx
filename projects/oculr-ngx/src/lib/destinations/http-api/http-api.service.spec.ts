@@ -167,9 +167,73 @@ describe('HttpApiService', () => {
       });
     });
 
+    it('should strip nested request details from events', () => {
+      const event = {
+        scopes: [
+          {
+            request: new HttpRequest('GET', 'https://api.example.com/n', {
+              headers: new HttpHeaders({ Authorization: 'Bearer secret' }),
+            }),
+          },
+        ],
+      };
+
+      service.log(event);
+
+      expect(mockHttp.request).toHaveBeenCalledWith(config.method, config.endpoint, {
+        headers: config.headers,
+        body: {
+          scopes: [{ request: { method: 'GET', url: 'https://api.example.com/n' } }],
+        },
+      });
+    });
+
+    it('should preserve arrays and non-plain objects', () => {
+      const arrayEvent = [{ id: 'a' }];
+      const date = new Date(0);
+
+      service.log(arrayEvent);
+      service.log({ value: date });
+
+      expect(mockHttp.request).toHaveBeenCalledWith(config.method, config.endpoint, {
+        headers: config.headers,
+        body: arrayEvent,
+      });
+      expect(mockHttp.request).toHaveBeenCalledWith(config.method, config.endpoint, {
+        headers: config.headers,
+        body: { value: date },
+      });
+    });
+
+    it('should drop events with throwing getters', () => {
+      const warnSpy = vi.spyOn(console, 'warn');
+      const event = {
+        get value() {
+          throw new Error('boom');
+        },
+      };
+
+      service.log(event);
+
+      expect(mockHttp.request).not.toHaveBeenCalled();
+      expect(warnSpy).toHaveBeenCalledWith('Unable to serialize event for this destination, dropping event');
+    });
+
     it('should drop oversized events', () => {
       const warnSpy = vi.spyOn(console, 'warn');
       const event = { value: 'x'.repeat(100_001) };
+
+      service.log(event);
+
+      expect(mockHttp.request).not.toHaveBeenCalled();
+      expect(warnSpy).toHaveBeenCalledWith(
+        'Event exceeds the maximum payload size for this destination, dropping event',
+      );
+    });
+
+    it('should drop events that exceed the payload size in UTF-8 bytes', () => {
+      const warnSpy = vi.spyOn(console, 'warn');
+      const event = { value: '€'.repeat(40_000) };
 
       service.log(event);
 

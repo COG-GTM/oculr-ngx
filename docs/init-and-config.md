@@ -54,7 +54,7 @@ function initializeAppFactory(oculrConfigService: ConfigurationService): () => O
 | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `name`             | Any available option defined by the `Destinations` [enum](../projects/oculr-ngx/src/lib/models/destinations.enum.ts). A basic description for each is listed [below](#available-destinations).        |
 | `sendCustomEvents` | A `boolean` value denoting whether you'd like your own custom event structure dispatched. [More information](#using-your-own-custom-event-object) can be found below on how this can be accomplished. |
-| `endpoint`         | The URL to send events to                                                                                                                                                                             |
+| `endpoint`         | The URL to send events to; it must be an `https://` URL                                                                                                                                               |
 | `method`           | The HTTP method (`POST` or `PUT`) to be used when calling `endpoint`.                                                                                                                                 |
 | `headers`          | An `HttpHeaders` [object](https://angular.io/api/common/http/HttpHeaders) containing any required headers for calling `endpoint`.                                                                     |
 

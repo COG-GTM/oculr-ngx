@@ -50,10 +50,11 @@ export class HttpApiService {
     const { method, endpoint, headers } = this.config as DestinationConfig;
 
     if (method && endpoint) {
-      const body = this.sanitizeEvent(event);
+      let body: unknown;
       let payloadSize: number;
       try {
-        payloadSize = JSON.stringify(body)?.length ?? 0;
+        body = this.sanitizeEvent(event);
+        payloadSize = new TextEncoder().encode(JSON.stringify(body) ?? '').length;
       } catch {
         console.warn('Unable to serialize event for this destination, dropping event');
         return;
@@ -81,21 +82,33 @@ export class HttpApiService {
   }
 
   private sanitizeEvent(event: unknown): unknown {
-    if (!event || typeof event !== 'object') {
-      return event;
+    return this.sanitizeValue(event, new WeakSet<object>());
+  }
+
+  private sanitizeValue(value: unknown, seen: WeakSet<object>): unknown {
+    if (value instanceof HttpRequest) {
+      return { method: value.method, url: value.urlWithParams };
     }
-    const sanitized: Record<string, unknown> = { ...(event as Record<string, unknown>) };
-    const request = sanitized['request'];
-    if (request instanceof HttpRequest) {
-      sanitized['request'] = { method: request.method, url: request.urlWithParams };
-    } else if (request !== undefined) {
-      delete sanitized['request'];
+    if (value instanceof HttpResponse || value instanceof HttpErrorResponse) {
+      return { status: value.status, statusText: value.statusText, url: value.url };
     }
-    const response = sanitized['response'];
-    if (response instanceof HttpResponse || response instanceof HttpErrorResponse) {
-      sanitized['response'] = { status: response.status, statusText: response.statusText, url: response.url };
-    } else if (response !== undefined) {
-      delete sanitized['response'];
+    if (!value || typeof value !== 'object') {
+      return value;
+    }
+    if (seen.has(value)) {
+      return undefined;
+    }
+    seen.add(value);
+    if (Array.isArray(value)) {
+      return value.map((item) => this.sanitizeValue(item, seen));
+    }
+    const prototype = Object.getPrototypeOf(value);
+    if (prototype !== Object.prototype && prototype !== null) {
+      return value;
+    }
+    const sanitized: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(value)) {
+      sanitized[key] = this.sanitizeValue(val, seen);
     }
     return sanitized;
   }
