@@ -6,7 +6,8 @@
  * https://opensource.progressive.com/resources/license
  */
 
-import { HttpErrorResponse } from '@angular/common/http';
+import '@angular/compiler';
+import { HttpErrorResponse, HttpHeaders, HttpRequest, HttpResponse } from '@angular/common/http';
 import { BehaviorSubject, EMPTY } from 'rxjs';
 import { catchError, retryWhen } from 'rxjs/operators';
 import type { Mock } from 'vitest';
@@ -79,7 +80,9 @@ describe('HttpApiService', () => {
       service.init();
 
       mockConfig.next({
-        destinations: [{ name: Destinations.HttpApi, sendCustomEvents: false, method: 'POST', endpoint: 'blah.com' }],
+        destinations: [
+          { name: Destinations.HttpApi, sendCustomEvents: false, method: 'POST', endpoint: 'https://blah.com' },
+        ],
       });
       const event = { id: 'event' };
       const customEvent = { id: 'custom' };
@@ -96,7 +99,9 @@ describe('HttpApiService', () => {
       service.init();
 
       mockConfig.next({
-        destinations: [{ name: Destinations.HttpApi, sendCustomEvents: true, method: 'POST', endpoint: 'blah.com' }],
+        destinations: [
+          { name: Destinations.HttpApi, sendCustomEvents: true, method: 'POST', endpoint: 'https://blah.com' },
+        ],
       });
       const event = { id: 'event' };
       const customEvent = { id: 'custom' };
@@ -118,7 +123,7 @@ describe('HttpApiService', () => {
         name: Destinations.HttpApi,
         sendCustomEvents: false,
         method: 'POST',
-        endpoint: 'blah.com',
+        endpoint: 'https://blah.com',
         headers: { Authorization: '1231-1231' },
       };
       service['loadAndValidateConfig'](config);
@@ -136,6 +141,106 @@ describe('HttpApiService', () => {
         body: event,
       });
       vi.useRealTimers();
+    });
+
+    it('should strip request and response details from events', () => {
+      const event = {
+        request: new HttpRequest('GET', 'https://api.example.com/users?x=1', {
+          headers: new HttpHeaders({ Authorization: 'Bearer secret' }),
+        }),
+        response: new HttpResponse({
+          status: 200,
+          statusText: 'OK',
+          url: 'https://api.example.com/users',
+          body: { token: 'secret' },
+        }),
+      };
+
+      service.log(event);
+
+      expect(mockHttp.request).toHaveBeenCalledWith(config.method, config.endpoint, {
+        headers: config.headers,
+        body: {
+          request: { method: 'GET', url: 'https://api.example.com/users?x=1' },
+          response: { status: 200, statusText: 'OK', url: 'https://api.example.com/users' },
+        },
+      });
+    });
+
+    it('should strip nested request details from events', () => {
+      const event = {
+        scopes: [
+          {
+            request: new HttpRequest('GET', 'https://api.example.com/n', {
+              headers: new HttpHeaders({ Authorization: 'Bearer secret' }),
+            }),
+          },
+        ],
+      };
+
+      service.log(event);
+
+      expect(mockHttp.request).toHaveBeenCalledWith(config.method, config.endpoint, {
+        headers: config.headers,
+        body: {
+          scopes: [{ request: { method: 'GET', url: 'https://api.example.com/n' } }],
+        },
+      });
+    });
+
+    it('should preserve arrays and non-plain objects', () => {
+      const arrayEvent = [{ id: 'a' }];
+      const date = new Date(0);
+
+      service.log(arrayEvent);
+      service.log({ value: date });
+
+      expect(mockHttp.request).toHaveBeenCalledWith(config.method, config.endpoint, {
+        headers: config.headers,
+        body: arrayEvent,
+      });
+      expect(mockHttp.request).toHaveBeenCalledWith(config.method, config.endpoint, {
+        headers: config.headers,
+        body: { value: date },
+      });
+    });
+
+    it('should drop events with throwing getters', () => {
+      const warnSpy = vi.spyOn(console, 'warn');
+      const event = {
+        get value() {
+          throw new Error('boom');
+        },
+      };
+
+      service.log(event);
+
+      expect(mockHttp.request).not.toHaveBeenCalled();
+      expect(warnSpy).toHaveBeenCalledWith('Unable to serialize event for this destination, dropping event');
+    });
+
+    it('should drop oversized events', () => {
+      const warnSpy = vi.spyOn(console, 'warn');
+      const event = { value: 'x'.repeat(100_001) };
+
+      service.log(event);
+
+      expect(mockHttp.request).not.toHaveBeenCalled();
+      expect(warnSpy).toHaveBeenCalledWith(
+        'Event exceeds the maximum payload size for this destination, dropping event',
+      );
+    });
+
+    it('should drop events that exceed the payload size in UTF-8 bytes', () => {
+      const warnSpy = vi.spyOn(console, 'warn');
+      const event = { value: '€'.repeat(40_000) };
+
+      service.log(event);
+
+      expect(mockHttp.request).not.toHaveBeenCalled();
+      expect(warnSpy).toHaveBeenCalledWith(
+        'Event exceeds the maximum payload size for this destination, dropping event',
+      );
     });
 
     it.skip('should retry failed requests according to the strategy', async () => {
@@ -210,6 +315,13 @@ describe('HttpApiService', () => {
       const isValid = service['loadAndValidateConfig'](config);
       expect(service['config']).toEqual(config);
       expect(isValid).toEqual(true);
+    });
+
+    it('should invalidate a config with an insecure endpoint', () => {
+      const config: any = { method: 'POST', endpoint: 'http://hello.com' };
+      const isValid = service['loadAndValidateConfig'](config);
+      expect(consoleSpy).toHaveBeenCalledWith('An https:// endpoint is required to send events to this destination');
+      expect(isValid).toEqual(false);
     });
   });
 });

@@ -6,7 +6,7 @@
  * https://opensource.progressive.com/resources/license
 */
 
-import { HttpClient, HttpErrorResponse } from '@angular/common/http';
+import { HttpClient, HttpErrorResponse, HttpRequest, HttpResponse } from '@angular/common/http';
 import { Injectable, NgZone } from '@angular/core';
 import { asapScheduler, EMPTY, Observable, throwError, timer } from 'rxjs';
 import { catchError, filter, ignoreElements, map, mergeMap, retryWhen, switchMap, tap } from 'rxjs/operators';
@@ -18,6 +18,7 @@ import { ConfigurationService } from '../../services/configuration.service';
 
 @Injectable()
 export class HttpApiService {
+  private static readonly maxPayloadBytes = 100_000;
   private config: DestinationConfig | undefined;
 
   constructor(
@@ -49,21 +50,67 @@ export class HttpApiService {
     const { method, endpoint, headers } = this.config as DestinationConfig;
 
     if (method && endpoint) {
+      let body: unknown;
+      let payloadSize: number;
+      try {
+        body = this.sanitizeEvent(event);
+        payloadSize = new TextEncoder().encode(JSON.stringify(body) ?? '').length;
+      } catch {
+        console.warn('Unable to serialize event for this destination, dropping event');
+        return;
+      }
+      if (payloadSize > HttpApiService.maxPayloadBytes) {
+        console.warn('Event exceeds the maximum payload size for this destination, dropping event');
+        return;
+      }
+
       this.http
-        .request(method, endpoint, { headers, body: event })
+        .request(method, endpoint, { headers, body })
         .pipe(
           retryWhen(this.retryStrategy()),
           catchError((err: HttpErrorResponse) => {
-            const returnError = {
-              ...err,
+            console.warn('Unable to reach destination', {
+              status: err.status,
+              statusText: err.statusText,
               message: `Failed to ${method} to ${endpoint} : ${err.message}`,
-            };
-            console.warn('Unable to reach destination', returnError);
+            });
             return EMPTY;
           })
         )
         .subscribe();
     }
+  }
+
+  private sanitizeEvent(event: unknown): unknown {
+    return this.sanitizeValue(event, new WeakSet<object>());
+  }
+
+  private sanitizeValue(value: unknown, seen: WeakSet<object>): unknown {
+    if (value instanceof HttpRequest) {
+      return { method: value.method, url: value.urlWithParams };
+    }
+    if (value instanceof HttpResponse || value instanceof HttpErrorResponse) {
+      return { status: value.status, statusText: value.statusText, url: value.url };
+    }
+    if (!value || typeof value !== 'object') {
+      return value;
+    }
+    if (seen.has(value)) {
+      return undefined;
+    }
+    seen.add(value);
+    if (Array.isArray(value)) {
+      return value.map((item) => this.sanitizeValue(item, seen));
+    }
+    const prototype = Object.getPrototypeOf(value);
+    if (prototype !== Object.prototype && prototype !== null) {
+      return value;
+    }
+    const sanitized: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(value)) {
+      sanitized[key] = this.sanitizeValue(val, seen);
+    }
+    return sanitized;
   }
 
   private retryStrategy =
@@ -91,6 +138,10 @@ export class HttpApiService {
       }
       if (!config.method) {
         console.warn('An HTTP method is required to send events to this destination');
+        return false;
+      }
+      if (!config.endpoint.toLowerCase().startsWith('https://')) {
+        console.warn('An https:// endpoint is required to send events to this destination');
         return false;
       }
       this.config = config;
